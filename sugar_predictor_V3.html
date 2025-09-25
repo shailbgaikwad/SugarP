@@ -1,0 +1,720 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sugar Predictor — Meal time & Past Boluses (v2) — PDF Export</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<!-- html2canvas + jsPDF (for client-side PDF generation) -->
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<style>
+  body {font-family: Arial, sans-serif; margin:16px; background:#f7f7f8; color:#111;}
+  h1{margin-top:0;}
+  .grid{display:grid; grid-template-columns:360px 1fr; gap:16px;}
+  .card{background:#fff;padding:14px;border-radius:8px;box-shadow:0 6px 18px rgba(10,20,40,0.06);} 
+  label{display:block;margin-top:8px;font-size:13px;color:#222;}
+  input,select,button{font-size:14px}
+  input,select{width:100%;padding:8px;margin-top:6px;box-sizing:border-box}
+  .row{display:flex;gap:8px}
+  button{padding:10px 12px;border:0;border-radius:6px;background:#1976d2;color:#fff;cursor:pointer}
+  .muted{color:#666;font-size:13px}
+  canvas{background:#fff;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,0.04)}
+  .small{font-size:13px}
+  .pill{display:inline-block;padding:6px 8px;border-radius:999px;background:#eee;margin-right:6px;font-size:13px}
+  .past-list{margin-top:8px;border:1px dashed #ddd;padding:8px;border-radius:6px;max-height:140px;overflow:auto;background:#fafafa}
+  .past-row{display:flex;justify-content:space-between;align-items:center;padding:6px 4px}
+  .muted-btn{background:#eee;color:#333;border-radius:6px;padding:6px 8px;border:0;cursor:pointer}
+  .checkbox-row {display:flex; flex-direction:column; gap:6px; margin-top:8px;}
+  .danger{background:#ffdddd;color:#900;padding:8px;border-radius:6px;margin-top:8px;}
+  .iob-box{background:#f0f7f0;border:1px solid #d0ead0;padding:8px;border-radius:6px;margin-top:8px}
+  .caution{background:#fff8d6;border:1px solid #f0e08a;padding:10px;border-radius:6px;margin-top:8px;color:#6a4f00}
+  /* scroll wrapper for charts */
+.chart-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 6px; /* space for scrollbar */
+  -webkit-overflow-scrolling: touch;
+}
+
+/* keep the canvas a block so scrolling behaves nicely */
+.chart-wrapper canvas {
+  display: block;
+  height: 120px;          /* visual height */
+  /* you can use a fixed min-width or let JS set width dynamically */
+  min-width: 1200px;
+}
+</style>
+</head>
+<body>
+<h1>Sugar Predictor — Meal time & past boluses (v2)</h1>
+<p class="muted">Set meal time (anchor), add past boluses (datetime + units). Timeline shown as hh:mm; insulin bars from past+planned boluses included. Added hypo-risk checkboxes and improved safety suggestions.</p>
+
+<div class="grid">
+  <div class="card">
+    <h3>Inputs</h3>
+
+    <label>Meal time (local) <input id="mealTime" type="datetime-local" /></label>
+
+    <label>Age (years) <input id="age" type="number" value="30"></label>
+    <label>Weight (kg) <input id="weight" type="number" value="60"></label>
+    <label>Baseline BG (mg/dL) <input id="baseline" type="number" value="100"></label>
+    <label>Carbs (g) <input id="carbs" type="number" value="45"></label>
+
+    <label>GI category
+      <select id="gi"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select>
+    </label>
+
+    <label>Fat/Protein content
+      <select id="fat"><option value="low">Low</option><option value="medium" selected>Medium</option><option value="high">High</option></select>
+    </label>
+
+    <label>Insulin units (planned) <input id="units" type="number" value="3" step="0.1"></label>
+    <label>Bolus time relative to meal (minutes) <input id="bolusTime" type="number" value="0"></label>
+
+    <label>ICR (g per unit) — leave blank to auto <input id="icr" placeholder="auto"></label>
+    <label>ISF (mg/dL per unit) — leave blank to auto <input id="isf" placeholder="auto"></label>
+    <div id="autoInfo" class="muted small"></div>
+
+    <label>Active Insulin (IOB, units) <input id="iob" type="number" value="0.8" step="0.1"></label>
+    <!-- IOB suggestion box (no graph) -->
+    <div id="iobSuggestion" class="iob-box small" style="display:none"></div>
+
+    <label>Activity
+      <select id="activity"><option value="none">None</option><option value="light">Light</option><option value="moderate">Moderate</option><option value="heavy">Heavy</option></select>
+    </label>
+
+    <label>Target lower / upper (mg/dL)</label>
+    <div class="row"><input id="tlow" type="number" value="70"><input id="thigh" type="number" value="150"></div>
+
+
+    <h4 style="margin-top:12px;">Past boluses</h4>
+    <label style="font-size:13px">Bolus time <input id="pastTime" type="datetime-local" /></label>
+    <label style="font-size:13px">Units <input id="pastUnits" type="number" step="0.1" /></label>
+    <div class="row" style="margin-top:6px;">
+      <button id="addPast" type="button">Add Past Bolus</button>
+      <button id="clearPast" type="button" class="muted-btn">Clear</button>
+    </div>
+    <div class="past-list" id="pastList">No past boluses</div>
+    <h4 style="margin-top:12px;">Hypo-risk factors (check any that apply)</h4>
+    <div class="checkbox-row">
+      <label><input type="checkbox" id="f_exercise"> Recent or planned exercise</label>
+      <label><input type="checkbox" id="f_alcohol"> Alcohol recently</label>
+      <label><input type="checkbox" id="f_missed_meal"> Missed/late meal</label>
+      <label><input type="checkbox" id="f_tight_target"> Tight/aggressive correction targets</label>
+      <label><input type="checkbox" id="f_high_iob"> High IOB / recent bolus</label>
+      <label><input type="checkbox" id="f_injection_site"> Fast absorption site (abdomen)</label>
+      <label><input type="checkbox" id="f_sleep"> Long nap / sleep soon</label>
+      <label><input type="checkbox" id="f_medications"> Medications affecting BG</label>
+      <label><input type="checkbox" id="f_kidney"> Reduced kidney function</label>
+    </div>
+    <div style="margin-top:12px;">
+      <div class="row"><button id="predictBtn">Predict</button><button id="exportBtn" style="background:#4caf50">Export CSV</button><button id="pdfBtn" style="background:#6a1b9a">Share / Save PDF</button></div>
+      <div id="suggestion" class="small" style="margin-top:8px"></div>
+      <!-- Yellow caution box (for quick actionable warnings) -->
+      <div id="cautionBox" class="caution" style="display:none"></div>
+    </div>
+  </div>
+
+  <div class="card" id="reportArea">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>Glucose (predicted)</strong>
+      <div class="muted small">Timeline shown as hh:mm</div>
+    </div>
+    <canvas id="chartGlucose" height="120"></canvas>
+    <div style="display:flex;gap:8px;margin-top:8px">
+      <span class="pill" id="predPeak">Peak: —</span>
+      <span class="pill" id="predMin">Min: —</span>
+      <span class="pill" id="hypoRisk">Hypo: —</span>
+    </div>
+
+    <div style="height:12px"></div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>Active Insulin & Delivery</strong>
+      <div class="muted small">Bars = past/planned boluses</div>
+    </div>
+    <canvas id="chartIns" height="120"></canvas>
+    <div style="margin-top:8px" id="pastSummary" class="muted small"></div>
+    <div id="warnings"></div>
+  </div>
+</div>
+
+<script>
+/* Utilities (same modelling functions) */
+function linspace(start, stop, step){ const arr=[]; for(let x=start;x<=stop+0.0001;x+=step) arr.push(x); return arr; }
+function gammaPdf(x,k,theta){ if(x<=0) return 0; return Math.pow(x,k-1)*Math.exp(-x/theta); }
+function trapz(y,dx){ let s=0; for(let i=0;i<y.length-1;i++) s+=0.5*(y[i]+y[i+1])*dx; return s; }
+function cumulativeFromPdf(pdf,dx){ const cum=[0]; for(let i=1;i<pdf.length;i++){ cum.push(cum[cum.length-1] + 0.5*(pdf[i-1]+pdf[i])*dx); } const m=cum[cum.length-1]||1; return cum.map(v=>v/m); }
+
+const INS_ONSET=10, INS_PEAK=75, INS_DURATION=240;
+function insulinActionCdf(tArray){ const shifted=tArray.map(t=>Math.max(0,t-INS_ONSET)); const a=3.0; const b=(INS_PEAK-INS_ONSET)/Math.max(a-1,1e-6); const pdf=shifted.map(s=>gammaPdf(s,a,b)); const pdfClipped=tArray.map((t,i)=> t<=INS_DURATION+INS_ONSET ? pdf[i] : 0); const area=trapz(pdfClipped,tArray[1]-tArray[0]); const norm=pdfClipped.map(v=>v/(area||1)); return cumulativeFromPdf(norm,tArray[1]-tArray[0]); }
+
+function carbAbsorptionCdf(tArray,gi,fat){ let k,tau; if(gi==='low'){tau=120;k=3.0;} else if(gi==='high'){tau=40;k=2.0;} else {tau=75;k=2.5;} const theta=tau/k; const pdf=tArray.map(t=>gammaPdf(t,k,theta)); const area=trapz(pdf,tArray[1]-tArray[0]); const norm=pdf.map(v=>v/(area||1)); let cum=cumulativeFromPdf(norm,tArray[1]-tArray[0]); if(fat==='high'){ const k2=2.5,tau2=240,theta2=tau2/k2; const pdf2=tArray.map(t=>gammaPdf(t,k2,theta2)); const norm2=pdf2.map(v=>v/(trapz(pdf2,tArray[1]-tArray[0])||1)); const combined=tArray.map((_,i)=>0.8*norm[i]+0.2*norm2[i]); cum=cumulativeFromPdf(combined,tArray[1]-tArray[0]); } return cum; }
+
+function autoCalcICR_ISF(age,weight){ let factor=0.6; if(age<18) factor=0.5; if(age>=65) factor=0.5; const TDD=Math.max(6, factor*weight); const ICR=Math.round(500/TDD*10)/10; const ISF=Math.round(1800/TDD*10)/10; return {TDD,ICR,ISF}; }
+
+/* State: past boluses list */
+let pastBoluses = []; // each {timeMs, units, id}
+
+/* Globals to allow PDF export */
+window._lastPrediction = null; // will store {labels, predicted, carbContrib, activeUnits, barValues, inputs...}
+
+/* Simple helpers */
+function fmtTimeHHMM(date){
+  const d = new Date(date);
+  return d.toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
+}
+
+/* UI for adding past bolus */
+document.getElementById('addPast').addEventListener('click', ()=>{
+  const t = document.getElementById('pastTime').value;
+  const u = parseFloat(document.getElementById('pastUnits').value);
+  if(!t || isNaN(u) || u<=0) { alert('Please provide past bolus time and units'); return; }
+  const ms = new Date(t).getTime();
+  const id = Date.now() + Math.random();
+  pastBoluses.push({timeMs: ms, units: u, id});
+  renderPastList();
+  updateIobSuggestion();
+});
+document.getElementById('clearPast').addEventListener('click', ()=>{
+  pastBoluses = [];
+  renderPastList();
+  updateIobSuggestion();
+});
+function renderPastList(){
+  const el = document.getElementById('pastList');
+  if(pastBoluses.length===0){ el.innerHTML = 'No past boluses'; document.getElementById('pastSummary').innerText=''; return; }
+  pastBoluses.sort((a,b)=> b.timeMs - a.timeMs);
+  el.innerHTML = '';
+  pastBoluses.forEach(pb=>{
+    const row = document.createElement('div'); row.className='past-row';
+    const left = document.createElement('div'); left.innerText = `${fmtTimeHHMM(pb.timeMs)} — ${pb.units} U`;
+    const remove = document.createElement('button'); remove.className='muted-btn'; remove.innerText='Remove';
+    remove.onclick = ()=> { pastBoluses = pastBoluses.filter(p=>p.id!==pb.id); renderPastList(); updateIobSuggestion(); };
+    row.appendChild(left); row.appendChild(remove); el.appendChild(row);
+  });
+  document.getElementById('pastSummary').innerText = `Past boluses: ${pastBoluses.length} entries`;
+}
+
+/* Charts */
+let chartG=null, chartI=null;
+
+/* Helper: compute a fine-grained insulin CDF function for lookup (1-min steps) */
+function buildInsCdfLookup(){
+  const grid = linspace(0, INS_DURATION + INS_ONSET, 1); // 1-min step
+  const cdf = insulinActionCdf(grid);
+  return {grid, cdf};
+}
+
+/* Compute cumulative_fraction at elapsedMinutes (clamped) using lookup */
+function cumulativeAtMinutes(elapsedMin, lookup){
+  if(elapsedMin <= 0) return 0;
+  const idx = Math.round(elapsedMin);
+  if(idx >= lookup.cdf.length) return 1;
+  return lookup.cdf[idx];
+}
+
+/* Update IOB suggestion block (no graphs) */
+function updateIobSuggestion(){
+  try{
+    const mealTimeInput = document.getElementById('mealTime').value;
+    const mealTimeMs = mealTimeInput ? new Date(mealTimeInput).getTime() : Date.now();
+    const preWindow = 30;
+    const startMs = mealTimeMs - preWindow*60000; // this is the 'time 0' used in charts
+
+    const IOB_units = +document.getElementById('iob').value || 0;
+
+    // Build lookup
+    const lookup = buildInsCdfLookup();
+
+    // For each past bolus compute elapsed minutes relative to now-start (i.e., startMs)
+    let lines = [];
+    let totalFromPast = 0;
+    if(pastBoluses.length === 0){
+      lines.push('No past boluses recorded.');
+    } else {
+      lines.push('Breakdown from past boluses (estimated units remaining at timeline start):');
+      pastBoluses.forEach(pb => {
+        const elapsedMin = (startMs - pb.timeMs)/60000; // positive = bolus happened before start
+        const cum = cumulativeAtMinutes(elapsedMin, lookup); // fraction of action already occurred
+        const remainingFrac = Math.max(0, 1 - cum);
+        const rem = Math.round(pb.units * remainingFrac * 100)/100;
+        totalFromPast += rem;
+        const tlabel = fmtTimeHHMM(pb.timeMs);
+        lines.push(`• ${tlabel} — ${pb.units} U → ≈ ${rem} U remaining`);
+      });
+    }
+
+    const manualRem = Math.round(IOB_units * 100)/100;
+    const totalEstimated = Math.round((totalFromPast + manualRem) * 100)/100;
+
+    let advice = '';
+    if(totalEstimated >= 2.5){
+      advice = 'HIGH active insulin — avoid giving correction insulin now; monitor BG and recheck.';
+    } else if(totalEstimated >= 1.0){
+      advice = 'MODERATE active insulin — be cautious with extra insulin; consider rechecking BG before correction.';
+    } else if(totalEstimated > 0){
+      advice = 'LOW active insulin — correction insulin may be considered if BG is high (account for this IOB).';
+    } else {
+      advice = 'No significant active insulin estimated.';
+    }
+
+    lines.push('');
+    lines.push('Principle: IOB depends on dose, time since injection and insulin type/absorption. Age/weight/carbs are NOT required to compute IOB (they matter for BG sensitivity). Typical rapid-acting: onset ≈10 min, peak ≈60–90 min, duration ≈3.5–4 hr.');
+    lines.push('');
+    lines.push(`Manual IOB input: ${manualRem} U`);
+    lines.push(`Total estimated active insulin (past + manual): ≈ ${totalEstimated} U`);
+    lines.push('');
+    lines.push(`Guidance: ${advice}`);
+
+    const el = document.getElementById('iobSuggestion');
+    el.style.display = 'block';
+    el.innerHTML = lines.map(l => {
+      if(l.startsWith('•')) return `<div style="margin-left:6px">${l}</div>`;
+      if(l==='') return '<div style="height:6px"></div>';
+      return `<div>${l}</div>`;
+    }).join('');
+  }catch(e){
+    console.warn('IOB suggestion update failed', e);
+  }
+}
+
+/* Bind update when IOB input changes */
+document.getElementById('iob').addEventListener('input', updateIobSuggestion);
+
+/* Call update whenever Predict runs too */
+function predictAndPlot(){
+  // read inputs
+  const mealTimeInput = document.getElementById('mealTime').value;
+  const mealTimeMs = mealTimeInput ? new Date(mealTimeInput).getTime() : Date.now();
+  const preWindow = 30; // minutes before meal to start timeline
+  const startMs = mealTimeMs - preWindow*60000;
+
+  const age = +document.getElementById('age').value || 30;
+  const weight = +document.getElementById('weight').value || 60;
+  const baseline = +document.getElementById('baseline').value || 100;
+  const carbs = +document.getElementById('carbs').value || 0;
+  const gi = document.getElementById('gi').value;
+  const fat = document.getElementById('fat').value;
+  const units = +document.getElementById('units').value || 0;
+  const bolusTimeRel = +document.getElementById('bolusTime').value || 0; // minutes relative to meal
+  const icrInput = document.getElementById('icr').value.trim();
+  const isfInput = document.getElementById('isf').value.trim();
+  const IOB_units = +document.getElementById('iob').value || 0;
+  const activity = document.getElementById('activity').value;
+  const tLow = +document.getElementById('tlow').value || 70;
+  const tHigh = +document.getElementById('thigh').value || 150;
+
+  // auto ICR/ISF
+  let ICR, ISF;
+  if(icrInput===''||isfInput===''){ const auto=autoCalcICR_ISF(age,weight); ICR = icrInput===''?auto.ICR:+icrInput; ISF = isfInput===''?auto.ISF:+isfInput; document.getElementById('autoInfo').innerText = `Auto TDD ${auto.TDD} u/day → ICR ${auto.ICR} g/u, ISF ${auto.ISF} mg/dL/u`; }
+  else { ICR=+icrInput; ISF=+isfInput; document.getElementById('autoInfo').innerText='Using provided ICR/ISF'; }
+
+  // timeline
+  const durationMin = 5*60; const step = 5;
+  const t = linspace(0, durationMin, step); // minutes since start
+
+  // carbs
+  const carbCdf = carbAbsorptionCdf(t, gi, fat);
+  const bgPerGram = ISF / Math.max(ICR,1e-6);
+  const carbContrib = carbCdf.map(f => carbs * bgPerGram * f);
+
+  // insulin cdf
+  const insCdf = insulinActionCdf(t);
+
+  // planned bolus reduction
+  const plannedIndex = Math.round((preWindow + bolusTimeRel) / step);
+  const reduction_planned = new Array(t.length).fill(0);
+  for(let i=0;i<t.length;i++){
+    const tt = (i*step) - (preWindow + bolusTimeRel);
+    const j = Math.round(Math.max(0, tt)/step);
+    const frac = (j < insCdf.length) ? insCdf[j] : 1.0;
+    reduction_planned[i] = units * ISF * frac;
+  }
+
+  // past boluses reductions and delivery bars
+  const delivery = new Array(t.length).fill(0);
+  const reduction_from_past = new Array(t.length).fill(0);
+  pastBoluses.forEach(pb=>{
+    const elapsedSinceBolusAtStartMin = (startMs - pb.timeMs)/60000;
+    const idx_start = Math.round(elapsedSinceBolusAtStartMin / step);
+    for(let i=0;i<t.length;i++){
+      const idx_future = idx_start + i;
+      const frac_now = (idx_start >=0 && idx_start < insCdf.length) ? insCdf[Math.max(0, Math.min(insCdf.length-1, idx_start))] : (idx_start < 0 ? 0 : 1);
+      const frac_future = (idx_future >=0 && idx_future < insCdf.length) ? insCdf[idx_future] : (idx_future < 0 ? 0 : 1);
+      const deltaFrac = Math.max(0, frac_future - frac_now);
+      reduction_from_past[i] += pb.units * ISF * deltaFrac;
+    }
+    const relMin = Math.round((pb.timeMs - startMs)/60000);
+    const idxBar = Math.round(relMin / step);
+    if(idxBar >=0 && idxBar < delivery.length) delivery[idxBar] += pb.units;
+  });
+
+  // include planned bolus in delivery bars
+  if(plannedIndex >=0 && plannedIndex < delivery.length) delivery[plannedIndex] += units;
+
+  // IOB effect
+  const IOB_effect = insCdf.map(frac => IOB_units * ISF * frac);
+  const remainingFractionForIOB = 1 - insCdf[0];
+
+  // predicted BG
+  const predicted = t.map((_,i)=> Math.round((baseline + carbContrib[i] - reduction_planned[i] - reduction_from_past[i] - IOB_effect[i]) * 10)/10 );
+
+  // activity modifier
+  if(activity !== 'none'){ let factor=0; if(activity==='light') factor=0.05; if(activity==='moderate') factor=0.15; if(activity==='heavy') factor=0.3; const onset=30; for(let i=0;i<t.length;i++) if(t[i] >= onset) predicted[i] = Math.round((predicted[i] - carbContrib[i]*factor)*10)/10; }
+
+  // collect risk factors from checkboxes
+  const factors = [];
+  if (document.getElementById('f_exercise').checked) factors.push('Recent/planned exercise');
+  if (document.getElementById('f_alcohol').checked) factors.push('Recent alcohol');
+  if (document.getElementById('f_missed_meal').checked) factors.push('Missed/late meal');
+  if (document.getElementById('f_tight_target').checked) factors.push('Tight/aggressive correction targets');
+  if (document.getElementById('f_high_iob').checked) factors.push('High IOB / recent bolus');
+  if (document.getElementById('f_injection_site').checked) factors.push('Fast absorption site (abdomen)');
+  if (document.getElementById('f_sleep').checked) factors.push('Long nap / sleep soon');
+  if (document.getElementById('f_medications').checked) factors.push('Medications affecting BG');
+  if (document.getElementById('f_kidney').checked) factors.push('Reduced kidney function');
+
+  // metrics
+  const peak = Math.max(...predicted); const minv = Math.min(...predicted);
+  document.getElementById('predPeak').innerText = 'Peak: ' + Math.round(peak) + ' mg/dL';
+  document.getElementById('predMin').innerText = 'Min: ' + Math.round(minv) + ' mg/dL';
+  document.getElementById('hypoRisk').innerText = (predicted.slice(0, Math.round(120/5)).some(v=>v < tLow) ? 'YES' : 'NO');
+
+  // decide hypoFlag using baseline and strong factors
+  const baselineLow = baseline < tLow;
+  let hypoFlag = false;
+  if (baselineLow || predicted.slice(0, Math.round(120/5)).some(v=>v < tLow)) hypoFlag = true;
+  const strongFactors = ['Recent/planned exercise','Recent alcohol','Missed/late meal','High IOB / recent bolus','Long nap / sleep soon','Reduced kidney function'];
+  for (const f of factors) if (strongFactors.includes(f)) hypoFlag = true;
+
+  // --- improved suggestion logic (unchanged) ---
+  const MAX_CORRECTION_UNITS = 3.0;
+  const MIN_USEFUL_UNIT = 0.5;
+  const MIN_FAST_CARBS = 10;
+  const TARGET_MID = (tLow + tHigh) / 2;
+  let suggestionLines = [];
+  const iob_unit_equiv = IOB_units * remainingFractionForIOB;
+
+  if (minv < tLow) {
+    const deficit_mgdl = Math.max(0, TARGET_MID - minv);
+    let grams_needed = Math.round((deficit_mgdl * ICR) / ISF);
+    if (isNaN(grams_needed) || grams_needed < MIN_FAST_CARBS) grams_needed = MIN_FAST_CARBS;
+
+    suggestionLines.push(`HYPO RISK — predicted minimum ${Math.round(minv)} mg/dL.`);
+    suggestionLines.push(`Do NOT give extra insulin now.`);
+    suggestionLines.push(`Suggested immediate action: Take ${grams_needed} g fast-acting carbs (eg. glucose gel, 120 ml fruit juice, 2-3 spoons sugar).`);
+    suggestionLines.push(`Recheck BG in 15 minutes. If still low, take another ${MIN_FAST_CARBS} g and seek help if severe.`);
+    if (minv < 54) {
+      suggestionLines.push(`ALERT: predicted very low (<54). Keep quick carbs ready and consider contacting caregiver/clinician.`);
+    }
+  } else if (minv >= tLow && minv < (tLow + 8)) {
+    suggestionLines.push(`Borderline low predicted (min ${Math.round(minv)} mg/dL).`);
+    suggestionLines.push(`Avoid giving extra insulin now; consider taking ${MIN_FAST_CARBS} g fast carbs if symptomatic.`);
+    suggestionLines.push(`Recheck in 15 minutes before giving more insulin.`);
+  } else {
+    if (peak > tHigh + 30) {
+      let suggestedUnits = (peak - TARGET_MID) / ISF;
+      suggestedUnits = Math.max(0, suggestedUnits - iob_unit_equiv);
+      suggestedUnits = Math.min(suggestedUnits, MAX_CORRECTION_UNITS);
+      suggestedUnits = Math.round(suggestedUnits * 10) / 10;
+
+      if (suggestedUnits >= MIN_USEFUL_UNIT) {
+        suggestionLines.push(`Predicted peak ${Math.round(peak)} mg/dL at approx ${Math.round((t.findIndex(v=>v===Math.max(...predicted)))*5)} min.`);
+        suggestionLines.push(`Suggested correction: ${suggestedUnits.toFixed(1)} u (after accounting IOB ${IOB_units}u).`);
+        suggestionLines.push(`Safety: do not exceed ${MAX_CORRECTION_UNITS} u; prefer conservative dosing and recheck in 1 hour.`);
+      } else {
+        suggestionLines.push(`Predicted peak ${Math.round(peak)} mg/dL but after IOB only minor correction needed (<${MIN_USEFUL_UNIT} u).`);
+        suggestionLines.push(`Recommendation: Wait and recheck in 30 minutes; consider 0.5 u only if rising rapidly and you are confident.`);
+      }
+
+      if (fat === 'high') suggestionLines.push(`Fat/protein high: consider split bolus (part now, part 1.5–2 hr later) to avoid late spike.`);
+      if (bolusTimeRel < -10) suggestionLines.push(`Note: You pre-bolused >10 min before meal; ensure meal carbs match to avoid hypo.`);
+    } else {
+      suggestionLines.push(`Predicted peak ${Math.round(peak)} mg/dL — within acceptable range.`);
+      if (IOB_units > 1.0) suggestionLines.push(`Warning: IOB ${IOB_units} u present — monitor for delayed hypo.`);
+    }
+  }
+
+  const suggestion = suggestionLines.join(' ');
+  // structured action summary
+  let actionSummary = '';
+  if (minv < tLow) {
+    actionSummary = `TAKE ${Math.round(Math.max(MIN_FAST_CARBS, ( (TARGET_MID - minv) * ICR / ISF ) ))} g fast carbs NOW; recheck 15 min.`;
+  } else if (peak > tHigh + 30) {
+    let suggestedUnits = (peak - TARGET_MID) / ISF;
+    suggestedUnits = Math.max(0, suggestedUnits - iob_unit_equiv);
+    suggestedUnits = Math.min(suggestedUnits, MAX_CORRECTION_UNITS);
+    suggestedUnits = Math.round(suggestedUnits * 10) / 10;
+    if (suggestedUnits >= 0.5) actionSummary = `Consider ${suggestedUnits} u correction (confirm before injecting).`;
+    else actionSummary = `No immediate correction; recheck in 30 min.`;
+  } else {
+    actionSummary = `No change recommended; observe and recheck.`;
+  }
+
+  // show suggestion in UI
+  const suggestionDiv = document.getElementById('suggestion');
+  suggestionDiv.innerHTML = '';
+  suggestionDiv.appendChild(document.createTextNode(suggestion));
+  const actionEl = document.createElement('div');
+  actionEl.className = 'small';
+  actionEl.style.marginTop = '6px';
+  actionEl.style.fontWeight = '600';
+  actionEl.innerText = actionSummary;
+  suggestionDiv.appendChild(actionEl);
+
+  // --- ADD DIETARY / IMMEDIATE TREATMENT SUGGESTIONS (no logic change to prediction) ---
+  // use existing minv and peak variables
+  const dietLines = [];
+
+  // Hypoglycaemia guidance (15/15 rule)
+  if (minv < tLow) {
+    // evidence-based immediate treatment: 15-20 g fast carbs, recheck 15 min.
+    dietLines.push('Immediate treatment suggestion: Consume 15–20 g fast-acting carbohydrates (15/15 rule). Examples: 4 glucose tablets, ~120 ml fruit juice, 1 tablespoon honey, or 3–4 teaspoons sugar. Recheck BG in 15 minutes and repeat 15 g if still <70 mg/dL.');
+    dietLines.push('Do NOT give extra insulin while treating hypoglycaemia. Seek help for severe symptoms (<54 mg/dL).');
+  } else if (peak > tHigh + 30) {
+    // Advice for big/late spikes: protein/fat and split bolus considerations
+    dietLines.push('Late/high post-meal rise: consider strategies to reduce late spikes — e.g. split bolus (part now, part delayed) or include protein/fat with the meal. Protein and fat can delay/flatten the glucose rise, often influencing glucose 3–5 hours after eating.');
+    dietLines.push('Practical: a small protein snack (e.g., 15–30 g protein) or adding healthy fats may reduce late hypoglycaemia risk and smooth glucose, but discuss split-bolus strategy with your clinician/pump settings before changing dosing.');
+  } else {
+    dietLines.push('No extra dietary action needed beyond suggestions above; follow glucose-monitoring and recheck as recommended.');
+  }
+
+  // Append dietLines into suggestionDiv (below existing suggestion/action summary)
+  const dietEl = document.createElement('div');
+  dietEl.style.marginTop = '8px';
+  dietEl.style.fontSize = '13px';
+  dietEl.style.lineHeight = '1.35';
+  dietEl.innerHTML = dietLines.map(l => `<div style="margin-bottom:6px">${l}</div>`).join('');
+  suggestionDiv.appendChild(dietEl);
+
+  // Also append a short reference / reminder (non-clinical note)
+  const refEl = document.createElement('div');
+  refEl.style.marginTop = '8px';
+  refEl.style.fontSize = '12px';
+  refEl.style.color = '#444';
+  refEl.innerHTML = '<strong>Note:</strong> 15 g carbs rule and protein/fat delayed effects are general guidance (see ADA/Mayo Clinic / nutrition studies).';
+  suggestionDiv.appendChild(refEl);
+  // --- end added block ---
+
+  // Show yellow caution box for quick action prompts (carb up / hold insulin / consider correction)
+  const cautionBox = document.getElementById('cautionBox');
+  cautionBox.style.display = 'none';
+  cautionBox.innerHTML = '';
+  if (minv < tLow) {
+    cautionBox.style.display = 'block';
+    cautionBox.innerHTML = `<strong>Action now:</strong> Predicted LOW (${Math.round(minv)} mg/dL). Give 15–20 g fast carbs now and recheck in 15 min. Do NOT give extra insulin.`;
+  } else if (peak > tHigh + 60) {
+    cautionBox.style.display = 'block';
+    cautionBox.innerHTML = `<strong>Notice:</strong> Predicted HIGH peak (${Math.round(peak)} mg/dL). Consider correction insulin later (accounting for IOB) or discuss split bolus if meal is high fat/protein.`;
+  } else if (peak > tHigh + 30) {
+    cautionBox.style.display = 'block';
+    cautionBox.innerHTML = `<strong>Heads-up:</strong> Mild-moderate rise predicted. Recheck BG and consider conservative correction if trending up.`;
+  }
+
+  // update risk factors list shown as pastSummary (reuse)
+  renderPastList();
+
+  // labels as hh:mm
+  const labels = t.map(mins => {
+    const dt = new Date(startMs + mins*60000);
+    return fmtTimeHHMM(dt);
+  });
+
+  // build glucose chart
+  if(chartG) chartG.destroy();
+  const ctxG = document.getElementById('chartGlucose').getContext('2d');
+  chartG = new Chart(ctxG, {
+    type: 'line',
+    data: { labels, datasets: [
+      { label:'Predicted BG', data: predicted, borderColor:'#5b6bff', backgroundColor:'rgba(91,107,255,0.06)', fill:true, pointRadius:0, borderWidth:2 },
+      { label:'Carb contrib', data: carbContrib, borderDash:[4,4], borderColor:'#ff9800', pointRadius:0, hidden:true }
+    ]},
+    options: { interaction:{mode:'index',intersect:false}, plugins:{legend:{display:false}}, scales:{ y:{ title:{display:true,text:'mg/dL'} } } }
+  });
+  setTimeout(()=> {
+    try{
+      const yScale = chartG.scales['y']; const xScale = chartG.scales['x'];
+      const ctx = chartG.ctx;
+      const yTop = yScale.getPixelForValue(tHigh);
+      const yBot = yScale.getPixelForValue(tLow);
+      ctx.save(); ctx.fillStyle = 'rgba(140,152,164,0.08)'; ctx.fillRect(xScale.left, yTop, xScale.right - xScale.left, yBot - yTop); ctx.restore();
+    }catch(e){}
+  },80);
+
+  // build insulin chart (original datasets - NO IOB-remaining dataset shown here as requested)
+  const activeUnits = t.map((_,i)=> Math.round(((reduction_planned[i] + reduction_from_past[i] + IOB_effect[i]) / Math.max(ISF,1))*100)/100);
+  const barValues = delivery.slice();
+
+  if(chartI) chartI.destroy();
+  const ctxI = document.getElementById('chartIns').getContext('2d');
+  chartI = new Chart(ctxI, {
+    type: 'bar',
+    data: { labels, datasets: [
+      { type:'bar', label:'Bolus (U)', data: barValues, backgroundColor:'#1976d2' },
+      { type:'line', label:'Active units (model used for BG calc)', data: activeUnits, borderColor:'#4a90e2', backgroundColor:'rgba(74,144,226,0.12)', fill:true, pointRadius:0, borderWidth:1.5 }
+    ]},
+    options: { interaction:{mode:'index',intersect:false}, plugins:{legend:{display:true}}, scales:{ y:{ title:{display:true,text:'Units'} } } }
+  });
+
+  // warnings area
+  const warningsDiv = document.getElementById('warnings');
+  warningsDiv.innerHTML = '';
+  if (minv < tLow) {
+    warningsDiv.innerHTML += `<div class="danger">HYPO RISK — predicted minimum ${Math.round(minv)} mg/dL. Do NOT give extra insulin now. Suggested immediate action: Take ${Math.round(Math.max(MIN_FAST_CARBS, ( (TARGET_MID - minv) * ICR / ISF ) ))} g fast-acting carbs (eg. glucose gel, 120 ml fruit juice, 2-3 spoons sugar). Recheck BG in 15 minutes. If still low, take another ${MIN_FAST_CARBS} g and seek help if severe.</div>`;
+    warningsDiv.innerHTML += `<div class="danger">TAKE ${Math.round(Math.max(MIN_FAST_CARBS, ( (TARGET_MID - minv) * ICR / ISF ) ))} g fast carbs NOW; recheck 15 min.</div>`;
+    warningsDiv.innerHTML += `<div class="danger">Hypoglycaemia risk — avoid giving extra insulin. Treat symptoms with fast carbs and retest.</div>`;
+  } else {
+    if (peak > tHigh + 60) warningsDiv.innerHTML += `<div class="danger">High predicted peak (${Math.round(peak)} mg/dL). Consider reviewing dosing or consult clinician.</div>`;
+  }
+
+  // CSV export
+  const rows = [['time_hhmm','predicted_bg','carb_contrib_mg_dL','active_insulin_u','bolus_units']];
+  for(let i=0;i<t.length;i++) rows.push([ labels[i], predicted[i], Math.round(carbContrib[i]*10)/10, activeUnits[i], barValues[i] ]);
+  window._exportCsv = rows.map(r=>r.join(',')).join('\n');
+
+  // Save into lastPrediction for PDF
+  window._lastPrediction = {
+    generatedAt: new Date().toISOString(),
+    labels, predicted, carbContrib: carbContrib.map(x=>Math.round(x*10)/10), activeUnits, barValues,
+    inputs: { mealTime: mealTimeInput || new Date(mealTimeMs).toISOString(), age, weight, baseline, carbs, gi, fat, units, bolusTimeRel, ICR, ISF, IOB_units, activity, tLow, tHigh, pastBoluses: JSON.parse(JSON.stringify(pastBoluses)) },
+    suggestions: { suggestionText: suggestion, actionSummary }
+  };
+
+}
+
+/* Export button */
+document.getElementById('predictBtn').addEventListener('click', predictAndPlot);
+document.getElementById('exportBtn').addEventListener('click', ()=>{
+  if(!window._exportCsv){ alert('Run prediction first'); return; }
+  const blob = new Blob([window._exportCsv], {type:'text/csv;charset=utf-8;'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href=url; a.download='sugar_pred_with_pastboluses_v2.csv'; a.click(); URL.revokeObjectURL(url);
+});
+
+/* PDF generation: capture charts and summary, then assemble PDF */
+async function generatePdfReport(){
+  if(!window._lastPrediction){ alert('Run prediction first'); return; }
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const margin = 40;
+  let y = 40;
+
+  // Title
+  pdf.setFontSize(18);
+  pdf.text('Sugar Predictor — Report', margin, y);
+  y += 22;
+  pdf.setFontSize(10);
+  pdf.text(`Generated: ${new Date(window._lastPrediction.generatedAt).toLocaleString()}`, margin, y);
+  y += 18;
+
+  // Inputs summary box
+  pdf.setFontSize(11);
+  const inps = window._lastPrediction.inputs;
+  const inputsText = `Meal: ${inps.mealTime} | Age: ${inps.age} y | Wt: ${inps.weight} kg | Baseline: ${inps.baseline} mg/dL | Carbs: ${inps.carbs} g | GI: ${inps.gi} | Fat: ${inps.fat} | Planned U: ${inps.units} u | ICR: ${inps.ICR} g/u | ISF: ${inps.ISF} mg/dL/u | IOB: ${inps.IOB_units} u`;
+  const split = pdf.splitTextToSize(inputsText, pageWidth - margin*2);
+  pdf.text(split, margin, y);
+  y += split.length * 12 + 8;
+
+  // suggestion summary
+  pdf.setFontSize(11);
+  pdf.setTextColor(80);
+  const sug = window._lastPrediction.suggestions.suggestionText || '';
+  const sugSplit = pdf.splitTextToSize('Summary suggestion: ' + sug, pageWidth - margin*2);
+  pdf.text(sugSplit, margin, y);
+  y += sugSplit.length * 12 + 8;
+  pdf.setTextColor(0);
+
+  // Capture charts (glucose + insulin) as images using canvas.toDataURL
+  try{
+    // glucose
+    const gCanvas = document.getElementById('chartGlucose');
+    const gData = gCanvas.toDataURL('image/png', 1.0);
+    const imgW = pageWidth - margin*2;
+    const imgH = imgW * (gCanvas.height / gCanvas.width);
+    if(y + imgH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); y = margin; }
+    pdf.addImage(gData, 'PNG', margin, y, imgW, imgH);
+    y += imgH + 8;
+
+    // insulin
+    const iCanvas = document.getElementById('chartIns');
+    const iData = iCanvas.toDataURL('image/png', 1.0);
+    const iH = imgW * (iCanvas.height / iCanvas.width);
+    if(y + iH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); y = margin; }
+    pdf.addImage(iData, 'PNG', margin, y, imgW, iH);
+    y += iH + 12;
+  }catch(e){ console.warn('chart capture failed', e); }
+
+  // Add table of predictions (time / predicted bg / active insulin / bolus)
+  const rows = [['time','predicted_bg','active_insulin_u','bolus_u']];
+  const L = window._lastPrediction.labels.length;
+  for(let i=0;i<L;i++) rows.push([ window._lastPrediction.labels[i], String(window._lastPrediction.predicted[i]), String(window._lastPrediction.activeUnits ? window._lastPrediction.activeUnits[i] : ''), String(window._lastPrediction.barValues ? window._lastPrediction.barValues[i] : '') ]);
+
+  // Simple table rendering (not using autoTable to keep no-deps)
+  pdf.setFontSize(10);
+  const colW = (pageWidth - margin*2) / 4;
+  let tableY = y;
+  // header
+  pdf.setFillColor(240);
+  pdf.rect(margin, tableY - 10, pageWidth - margin*2, 18, 'F');
+  pdf.setTextColor(0);
+  pdf.text(['Time','Pred BG','Active U','Bolus U'], margin + 4, tableY + 3);
+  tableY += 18;
+  // rows (paginate)
+  const rowH = 14;
+  for(let r=1;r<rows.length;r++){
+    if(tableY + rowH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); tableY = margin; }
+    const row = rows[r];
+    for(let c=0;c<row.length;c++){
+      const tx = String(row[c]);
+      pdf.text(tx, margin + 4 + c*colW, tableY + 10);
+    }
+    tableY += rowH;
+  }
+
+  // finalize: either trigger native share (if available) or save
+  // try navigator.share with blob
+  try{
+    const pdfBlob = pdf.output('blob');
+    if(navigator.canShare && navigator.canShare({ files: [new File([pdfBlob], 'sugar_prediction_report.pdf', {type:'application/pdf'})] })){
+      const file = new File([pdfBlob], 'sugar_prediction_report.pdf', {type:'application/pdf'});
+      navigator.share({ files: [file], title: 'Sugar Predictor report', text: 'Predicted glucose / insulin report' }).catch(()=>{
+        pdf.save('sugar_prediction_report.pdf');
+      });
+    } else {
+      // fallback: download
+      pdf.save('sugar_prediction_report.pdf');
+    }
+  }catch(e){
+    // final fallback: save
+    pdf.save('sugar_prediction_report.pdf');
+  }
+}
+
+/* wire PDF button */
+document.getElementById('pdfBtn').addEventListener('click', async ()=>{
+  // ensure latest prediction & charts exist
+  if(!window._lastPrediction) await predictAndPlot();
+  // small delay to allow charts to render
+  setTimeout(()=> generatePdfReport(), 200);
+});
+
+/* Init defaults */
+(function initDefaults(){
+  const now = new Date();
+  now.setSeconds(0); now.setMilliseconds(0);
+  const m = now.getMinutes(); now.setMinutes(m - (m%5));
+  document.getElementById('mealTime').value = new Date(now.getTime()+0).toISOString().slice(0,16);
+  document.getElementById('pastTime').value = new Date(now.getTime() - 20*60000).toISOString().slice(0,16);
+  document.getElementById('pastUnits').value = 2;
+  renderPastList();
+  updateIobSuggestion();
+  predictAndPlot();
+})();
+
+</script>
+</body>
+</html>
