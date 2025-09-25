@@ -3,13 +3,16 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Sugar Predictor — Meal time + Past Boluses (v2)</title> 
+<title>Sugar Predictor — Meal time + Past Boluses (v2) — PDF Export</title>
 <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<!-- html2canvas + jsPDF (for client-side PDF generation) -->
+<script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
 <style>
   body {font-family: Arial, sans-serif; margin:16px; background:#f7f7f8; color:#111;}
   h1{margin-top:0;}
   .grid{display:grid; grid-template-columns:360px 1fr; gap:16px;}
-  .card{background:#fff;padding:14px;border-radius:8px;box-shadow:0 6px 18px rgba(10,20,40,0.06);}
+  .card{background:#fff;padding:14px;border-radius:8px;box-shadow:0 6px 18px rgba(10,20,40,0.06);} 
   label{display:block;margin-top:8px;font-size:13px;color:#222;}
   input,select,button{font-size:14px}
   input,select{width:100%;padding:8px;margin-top:6px;box-sizing:border-box}
@@ -66,7 +69,6 @@
     <div class="row"><input id="tlow" type="number" value="70"><input id="thigh" type="number" value="150"></div>
 
 
-
     <h4 style="margin-top:12px;">Past boluses</h4>
     <label style="font-size:13px">Bolus time <input id="pastTime" type="datetime-local" /></label>
     <label style="font-size:13px">Units <input id="pastUnits" type="number" step="0.1" /></label>
@@ -88,12 +90,12 @@
       <label><input type="checkbox" id="f_kidney"> Reduced kidney function</label>
     </div>
     <div style="margin-top:12px;">
-      <div class="row"><button id="predictBtn">Predict</button><button id="exportBtn" style="background:#4caf50">Export CSV</button></div>
+      <div class="row"><button id="predictBtn">Predict</button><button id="exportBtn" style="background:#4caf50">Export CSV</button><button id="pdfBtn" style="background:#6a1b9a">Share / Save PDF</button></div>
       <div id="suggestion" class="small" style="margin-top:8px"></div>
     </div>
   </div>
 
-  <div class="card">
+  <div class="card" id="reportArea">
     <div style="display:flex;justify-content:space-between;align-items:center">
       <strong>Glucose (predicted)</strong>
       <div class="muted small">Timeline shown as hh:mm</div>
@@ -133,6 +135,9 @@ function autoCalcICR_ISF(age,weight){ let factor=0.6; if(age<18) factor=0.5; if(
 
 /* State: past boluses list */
 let pastBoluses = []; // each {timeMs, units, id}
+
+/* Globals to allow PDF export */
+window._lastPrediction = null; // will store {labels, predicted, carbContrib, activeUnits, barValues, inputs...}
 
 /* Simple helpers */
 function fmtTimeHHMM(date){
@@ -413,6 +418,14 @@ function predictAndPlot(){
   for(let i=0;i<t.length;i++) rows.push([ labels[i], predicted[i], Math.round(carbContrib[i]*10)/10, activeUnits[i], barValues[i] ]);
   window._exportCsv = rows.map(r=>r.join(',')).join('\n');
 
+  // Save into lastPrediction for PDF
+  window._lastPrediction = {
+    generatedAt: new Date().toISOString(),
+    labels, predicted, carbContrib: carbContrib.map(x=>Math.round(x*10)/10), activeUnits, barValues,
+    inputs: { mealTime: mealTimeInput || new Date(mealTimeMs).toISOString(), age, weight, baseline, carbs, gi, fat, units, bolusTimeRel, ICR, ISF, IOB_units, activity, tLow, tHigh, pastBoluses: JSON.parse(JSON.stringify(pastBoluses)) },
+    suggestions: { suggestionText: suggestion, actionSummary }
+  };
+
 }
 
 /* Export button */
@@ -422,6 +435,114 @@ document.getElementById('exportBtn').addEventListener('click', ()=>{
   const blob = new Blob([window._exportCsv], {type:'text/csv;charset=utf-8;'});
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href=url; a.download='sugar_pred_with_pastboluses_v2.csv'; a.click(); URL.revokeObjectURL(url);
+});
+
+/* PDF generation: capture charts and summary, then assemble PDF */
+async function generatePdfReport(){
+  if(!window._lastPrediction){ alert('Run prediction first'); return; }
+  const { jsPDF } = window.jspdf;
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'pt', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const margin = 40;
+  let y = 40;
+
+  // Title
+  pdf.setFontSize(18);
+  pdf.text('Sugar Predictor — Report', margin, y);
+  y += 22;
+  pdf.setFontSize(10);
+  pdf.text(`Generated: ${new Date(window._lastPrediction.generatedAt).toLocaleString()}`, margin, y);
+  y += 18;
+
+  // Inputs summary box
+  pdf.setFontSize(11);
+  const inps = window._lastPrediction.inputs;
+  const inputsText = `Meal: ${inps.mealTime} | Age: ${inps.age} y | Wt: ${inps.weight} kg | Baseline: ${inps.baseline} mg/dL | Carbs: ${inps.carbs} g | GI: ${inps.gi} | Fat: ${inps.fat} | Planned U: ${inps.units} u | ICR: ${inps.ICR} g/u | ISF: ${inps.ISF} mg/dL/u | IOB: ${inps.IOB_units} u`;
+  const split = pdf.splitTextToSize(inputsText, pageWidth - margin*2);
+  pdf.text(split, margin, y);
+  y += split.length * 12 + 8;
+
+  // suggestion summary
+  pdf.setFontSize(11);
+  pdf.setTextColor(80);
+  const sug = window._lastPrediction.suggestions.suggestionText || '';
+  const sugSplit = pdf.splitTextToSize('Summary suggestion: ' + sug, pageWidth - margin*2);
+  pdf.text(sugSplit, margin, y);
+  y += sugSplit.length * 12 + 8;
+  pdf.setTextColor(0);
+
+  // Capture charts (glucose + insulin) as images using canvas.toDataURL
+  try{
+    // glucose
+    const gCanvas = document.getElementById('chartGlucose');
+    const gData = gCanvas.toDataURL('image/png', 1.0);
+    const imgW = pageWidth - margin*2;
+    const imgH = imgW * (gCanvas.height / gCanvas.width);
+    if(y + imgH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); y = margin; }
+    pdf.addImage(gData, 'PNG', margin, y, imgW, imgH);
+    y += imgH + 8;
+
+    // insulin
+    const iCanvas = document.getElementById('chartIns');
+    const iData = iCanvas.toDataURL('image/png', 1.0);
+    const iH = imgW * (iCanvas.height / iCanvas.width);
+    if(y + iH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); y = margin; }
+    pdf.addImage(iData, 'PNG', margin, y, imgW, iH);
+    y += iH + 12;
+  }catch(e){ console.warn('chart capture failed', e); }
+
+  // Add table of predictions (time / predicted bg / active insulin / bolus)
+  const rows = [['time','predicted_bg','active_insulin_u','bolus_u']];
+  const L = window._lastPrediction.labels.length;
+  for(let i=0;i<L;i++) rows.push([ window._lastPrediction.labels[i], String(window._lastPrediction.predicted[i]), String(window._lastPrediction.activeUnits ? window._lastPrediction.activeUnits[i] : ''), String(window._lastPrediction.barValues ? window._lastPrediction.barValues[i] : '') ]);
+
+  // Simple table rendering (not using autoTable to keep no-deps)
+  pdf.setFontSize(10);
+  const colW = (pageWidth - margin*2) / 4;
+  let tableY = y;
+  // header
+  pdf.setFillColor(240);
+  pdf.rect(margin, tableY - 10, pageWidth - margin*2, 18, 'F');
+  pdf.setTextColor(0);
+  pdf.text(['Time','Pred BG','Active U','Bolus U'], margin + 4, tableY + 3);
+  tableY += 18;
+  // rows (paginate)
+  const rowH = 14;
+  for(let r=1;r<rows.length;r++){
+    if(tableY + rowH > pdf.internal.pageSize.getHeight() - margin){ pdf.addPage(); tableY = margin; }
+    const row = rows[r];
+    for(let c=0;c<row.length;c++){
+      const tx = String(row[c]);
+      pdf.text(tx, margin + 4 + c*colW, tableY + 10);
+    }
+    tableY += rowH;
+  }
+
+  // finalize: either trigger native share (if available) or save
+  // try navigator.share with blob
+  try{
+    const pdfBlob = pdf.output('blob');
+    if(navigator.canShare && navigator.canShare({ files: [new File([pdfBlob], 'sugar_prediction_report.pdf', {type:'application/pdf'})] })){
+      const file = new File([pdfBlob], 'sugar_prediction_report.pdf', {type:'application/pdf'});
+      navigator.share({ files: [file], title: 'Sugar Predictor report', text: 'Predicted glucose / insulin report' }).catch(()=>{
+        pdf.save('sugar_prediction_report.pdf');
+      });
+    } else {
+      // fallback: download
+      pdf.save('sugar_prediction_report.pdf');
+    }
+  }catch(e){
+    // final fallback: save
+    pdf.save('sugar_prediction_report.pdf');
+  }
+}
+
+/* wire PDF button */
+document.getElementById('pdfBtn').addEventListener('click', async ()=>{
+  // ensure latest prediction & charts exist
+  if(!window._lastPrediction) await predictAndPlot();
+  // small delay to allow charts to render
+  setTimeout(()=> generatePdfReport(), 200);
 });
 
 /* Init defaults */
